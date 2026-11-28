@@ -1,6 +1,6 @@
 package com.example
 
-import android.util.Base64
+import java.util.Base64
 import java.nio.ByteBuffer
 import java.nio.CharBuffer
 import java.nio.charset.CodingErrorAction
@@ -38,9 +38,17 @@ object CipherShieldEngine {
 
     /** Returns a version only when the complete unauthenticated envelope is structurally safe. */
     fun detectVersion(input: String): String? {
+        if (input.length > MAX_BASE64_CHARS) return null
+        var matched = 0
+        for (char in input) {
+            if (isEnvelopeWhitespace(char)) continue
+            if (char != "Q1N2"[matched]) return null
+            if (++matched == 4) break
+        }
+        if (matched < 4) return null
         return try {
             val normalized = normalizeBase64(input)
-            val decoded = Base64.decode(normalized, Base64.NO_WRAP)
+            val decoded = Base64.getDecoder().decode(normalized)
             try {
                 validateEnvelope(decoded)
             } finally {
@@ -101,7 +109,7 @@ object CipherShieldEngine {
             payload = ByteArray(authenticated.size + hmac.size)
             System.arraycopy(authenticated, 0, payload, 0, authenticated.size)
             System.arraycopy(hmac, 0, payload, authenticated.size, hmac.size)
-            return Base64.encodeToString(payload, Base64.NO_WRAP)
+            return Base64.getEncoder().encodeToString(payload)
         } finally {
             wipe(plainBytes, salt, iv, derived, aesBytes, hmacBytes, ciphertext, authenticated, hmac, payload)
         }
@@ -112,17 +120,15 @@ object CipherShieldEngine {
         validatePassword(password)
         val normalized = normalizeBase64(payloadBase64)
         val decoded = try {
-            Base64.decode(normalized, Base64.NO_WRAP)
+            Base64.getDecoder().decode(normalized)
         } catch (e: IllegalArgumentException) {
             throw IllegalArgumentException("Payload is not valid Base64", e)
         }
 
         var salt: ByteArray? = null
         var iv: ByteArray? = null
-        var ciphertext: ByteArray? = null
         var receivedHmac: ByteArray? = null
         var computedHmac: ByteArray? = null
-        var hmacInput: ByteArray? = null
         var derived: ByteArray? = null
         var aesBytes: ByteArray? = null
         var hmacBytes: ByteArray? = null
@@ -134,29 +140,27 @@ object CipherShieldEngine {
             salt = decoded.copyOfRange(10, 10 + SALT_SIZE)
             iv = decoded.copyOfRange(26, 26 + IV_SIZE)
 
+            val authenticatedSize = if (magic == "CSv3") decoded.size - HMAC_SIZE else decoded.size
             if (magic == "CSv3") {
-                val authenticatedSize = decoded.size - HMAC_SIZE
-                ciphertext = decoded.copyOfRange(HEADER_SIZE, authenticatedSize)
                 receivedHmac = decoded.copyOfRange(authenticatedSize, decoded.size)
                 derived = deriveKey(password, salt, iterations, 512)
                 aesBytes = derived.copyOfRange(0, 32)
                 hmacBytes = derived.copyOfRange(32, 64)
-                hmacInput = decoded.copyOfRange(0, authenticatedSize)
                 val mac = Mac.getInstance("HmacSHA512")
                 mac.init(SecretKeySpec(hmacBytes, "HmacSHA512"))
-                computedHmac = mac.doFinal(hmacInput)
+                mac.update(decoded, 0, authenticatedSize)
+                computedHmac = mac.doFinal()
                 if (!MessageDigest.isEqual(receivedHmac, computedHmac)) {
                     throw SecurityException("Integrity check failed. Incorrect password or modified ciphertext.")
                 }
             } else {
-                ciphertext = decoded.copyOfRange(HEADER_SIZE, decoded.size)
                 derived = deriveKey(password, salt, iterations, 256)
                 aesBytes = derived.copyOf()
             }
 
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(aesBytes, "AES"), GCMParameterSpec(128, iv))
-            decrypted = cipher.doFinal(ciphertext)
+            decrypted = cipher.doFinal(decoded, HEADER_SIZE, authenticatedSize - HEADER_SIZE)
             val characters = Charsets.UTF_8.newDecoder()
                 .onMalformedInput(CodingErrorAction.REPORT)
                 .onUnmappableCharacter(CodingErrorAction.REPORT)
@@ -167,7 +171,7 @@ object CipherShieldEngine {
                 if (characters.hasArray()) Arrays.fill(characters.array(), '\u0000')
             }
         } finally {
-            wipe(decoded, salt, iv, ciphertext, receivedHmac, computedHmac, hmacInput, derived, aesBytes, hmacBytes, decrypted)
+            wipe(decoded, salt, iv, receivedHmac, computedHmac, derived, aesBytes, hmacBytes, decrypted)
         }
     }
 
@@ -200,13 +204,16 @@ object CipherShieldEngine {
         require(password.size <= MAX_PASSWORD_CHARS) { "Password exceeds the safety limit" }
     }
 
+    private fun isEnvelopeWhitespace(char: Char): Boolean =
+        char == ' ' || char == '\t' || char == '\r' || char == '\n'
+
     /** Accept line-wrapped payloads while rejecting non-canonical or ambiguous Base64. */
     private fun normalizeBase64(input: String): String {
         require(input.length <= MAX_BASE64_CHARS) { "Payload exceeds the 5 MiB safety limit" }
         val normalized = StringBuilder(input.length.coerceAtMost(MAX_CANONICAL_BASE64_CHARS))
         input.forEach { char ->
             when {
-                char == ' ' || char == '\t' || char == '\r' || char == '\n' -> Unit
+                isEnvelopeWhitespace(char) -> Unit
                 char in 'A'..'Z' || char in 'a'..'z' || char in '0'..'9' ||
                     char == '+' || char == '/' || char == '=' -> {
                     require(normalized.length < MAX_CANONICAL_BASE64_CHARS) {

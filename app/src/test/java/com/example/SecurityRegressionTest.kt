@@ -22,53 +22,17 @@ import java.nio.charset.CharacterCodingException
 class SecurityRegressionTest {
     private val context: Context get() = ApplicationProvider.getApplicationContext()
 
-    @Test fun clearingOrStartingANewOperationRejectsOldResults() {
-        val gate = SensitiveOperationGate()
-        val stopped = gate.begin()
-        gate.invalidate()
-        assertFalse(gate.isCurrent(stopped))
-        val previous = gate.begin()
-        val current = gate.begin()
-        assertFalse(gate.isCurrent(previous))
-        assertTrue(gate.isCurrent(current))
-    }
-
-    @Test fun legacyCsV2IndependentFixtureDecryptsExactly() {
-        // Generated independently using Node crypto (PBKDF2-SHA512 + AES-GCM).
-        val fixture = "Q1N2MgIBAAGGoAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhsc/QIwF4a0TGc+hcfW6zg0+H8QF+Uw+cutYGcVS33fahzm51I="
-        assertEquals("Legacy\nسلام 🌿", CipherShieldEngine.unshield(fixture, "Legacy-Fixture-Key!42".toCharArray()))
-    }
-
-    @Test fun nonzeroBase64PaddingBitsAreRejected() {
-        val password = "Padding-Test-Fixture!42".toCharArray()
-        val payload = CipherShieldEngine.shield("a", password)
-        val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-        val lastSymbol = payload.indexOf('=') - 1
-        assertTrue(lastSymbol >= 0)
-        val alias = payload.toCharArray().apply { this[lastSymbol] = alphabet[alphabet.indexOf(this[lastSymbol]) or 1] }.concatToString()
-        assertNull(CipherShieldEngine.detectVersion(alias))
-        assertThrows(IllegalArgumentException::class.java) { CipherShieldEngine.unshield(alias, password) }
-    }
-
-    @Test fun malformedSurrogatesAreRejectedRatherThanChanged() {
-        assertThrows(CharacterCodingException::class.java) {
-            CipherShieldEngine.shield("\uD800", "Unicode-Fixture!42".toCharArray())
-        }
-    }
-
-    @Test fun byteLimitIsEnforcedForMultibytePlaintext() {
-        assertThrows(IllegalArgumentException::class.java) {
-            CipherShieldEngine.shield("€".repeat(CipherShieldEngine.MAX_PLAINTEXT_BYTES / 3 + 1), "Size-Fixture!42".toCharArray())
-        }
-    }
-
     @Test fun fileImportPreservesWhitespaceAndUnicodeAndRejectsMalformedBytes() {
         val file = File.createTempFile("ciphershield-import", ".txt", context.cacheDir)
         try {
             val expected = "  سلام 🌿\r\n[Interface]\nPrivateKey = abc+/=  \n"
             file.writeBytes(expected.toByteArray(Charsets.UTF_8))
-            assertEquals(expected, readBoundedUtf8Text(context, Uri.fromFile(file)))
+            assertEquals(expected to file.length().toInt(), readBoundedUtf8Text(context, Uri.fromFile(file)))
             assertThrows(IllegalArgumentException::class.java) { readBoundedUtf8Text(context, Uri.fromFile(file), 4) }
+            val boundary = "a".repeat(8_192) + "é"
+            file.writeText(boundary)
+            assertEquals(boundary to 8_194, readBoundedUtf8Text(context, Uri.fromFile(file), 8_194))
+            assertThrows(IllegalArgumentException::class.java) { readBoundedUtf8Text(context, Uri.fromFile(file), 8_193) }
             file.writeBytes(byteArrayOf(0xC3.toByte(), 0x28))
             assertThrows(CharacterCodingException::class.java) { readBoundedUtf8Text(context, Uri.fromFile(file)) }
         } finally { file.delete() }

@@ -18,7 +18,7 @@ The app protects the text you provide. It doesn’t read your SMS inbox, connect
 2. Enter a unique password of at least 16 characters that the app rates **Strong** or **Excellent**, or choose **Generate Key** for a random 24-character password.
 3. Select **Encrypt text**. Copy the encrypted result, show it as a QR code, or choose **Save encrypted file**. For long messages, a file is more reliable than a QR code or the clipboard.
 
-**Keep the password before opening the file picker.** Leaving the app clears the displayed key. Send the password through a separate trusted channel: anyone who gets both the password and the encrypted text can read the original. CipherShield cannot reset a lost password.
+Generated passwords are masked in the result. Use the eye button to read the password or the copy button to copy it. **Keep the password before opening the file picker.** Leaving the app clears the displayed key. Send the password through a separate trusted channel: anyone who gets both the password and the encrypted text can read the original. CipherShield cannot reset a lost password.
 
 ## Decrypt and read
 
@@ -36,7 +36,7 @@ The result uses **Base64** so it can travel as ordinary text; Base64 itself is n
 
 - CipherShield has no internet permission. A messaging app or cloud file provider you choose can still use its own connection. Select a local folder if a file must stay on your device.
 - Inputs and results clear when the app goes into the background. An explicit file export keeps the selected text in memory while you choose the destination and the file is written.
-- When you copy a password or decrypted text, CipherShield marks it as sensitive and tries to clear the matching clipboard contents after 60 seconds. Android restrictions or other apps can prevent complete removal.
+- When you copy a password or decrypted text, CipherShield marks it as sensitive and tries to clear that specific clipboard entry after 60 seconds. Android restrictions or other apps can prevent complete removal.
 - Encryption protects the encrypted copy, not the original file, an exported plaintext copy, or text seen by an untrusted keyboard. A weak password can still be guessed offline.
 
 For more on these limits, see the [security model](SECURITY.md).

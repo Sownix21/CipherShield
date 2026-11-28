@@ -4,6 +4,7 @@
 
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.HIDE_OVERLAY_WINDOWS" />
+    <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
     <!-- A transitive UI dependency declares this; CipherShield is intentionally offline. -->
     <uses-permission
         android:name="android.permission.ACCESS_NETWORK_STATE"

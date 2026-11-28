@@ -1,16 +1,60 @@
 package com.example
 
-import android.util.Base64
+import java.util.Base64
+import java.nio.charset.CharacterCodingException
 import org.junit.Assert.*
 import org.junit.Test
-import org.junit.runner.RunWith
-import org.robolectric.RobolectricTestRunner
-import org.robolectric.annotation.Config
-import java.security.Security
 
-@RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
 class ExampleUnitTest {
+
+    @Test fun clearingOrStartingANewOperationRejectsOldResults() {
+        val gate = SensitiveOperationGate()
+        val stopped = gate.begin()
+        gate.invalidate()
+        assertFalse(gate.isCurrent(stopped))
+        val previous = gate.begin()
+        val current = gate.begin()
+        assertFalse(gate.isCurrent(previous))
+        assertTrue(gate.isCurrent(current))
+    }
+
+    @Test fun legacyCsV2IndependentFixtureDecryptsExactly() {
+        // Generated independently using Node crypto (PBKDF2-SHA512 + AES-GCM).
+        val fixture = "Q1N2MgIBAAGGoAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhsc/QIwF4a0TGc+hcfW6zg0+H8QF+Uw+cutYGcVS33fahzm51I="
+        assertEquals("CSv2", CipherShieldEngine.detectVersion(fixture.chunked(1).joinToString("\n")))
+        assertEquals("Legacy\nسلام 🌿", CipherShieldEngine.unshield(fixture, "Legacy-Fixture-Key!42".toCharArray()))
+    }
+
+    @Test fun nonzeroBase64PaddingBitsAreRejected() {
+        val password = "Padding-Test-Fixture!42".toCharArray()
+        val payload = CipherShieldEngine.shield("a", password)
+        val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+        val lastSymbol = payload.indexOf('=') - 1
+        assertTrue(lastSymbol >= 0)
+        val alias = payload.toCharArray().apply { this[lastSymbol] = alphabet[alphabet.indexOf(this[lastSymbol]) or 1] }.concatToString()
+        assertNull(CipherShieldEngine.detectVersion(alias))
+        assertThrows(IllegalArgumentException::class.java) { CipherShieldEngine.unshield(alias, password) }
+    }
+
+    @Test fun malformedSurrogatesAreRejectedRatherThanChanged() {
+        assertThrows(CharacterCodingException::class.java) {
+            CipherShieldEngine.shield("\uD800", "Unicode-Fixture!42".toCharArray())
+        }
+    }
+
+    @Test fun byteLimitIsEnforcedForMultibytePlaintext() {
+        assertThrows(IllegalArgumentException::class.java) {
+            CipherShieldEngine.shield("€".repeat(CipherShieldEngine.MAX_PLAINTEXT_BYTES / 3 + 1), "Size-Fixture!42".toCharArray())
+        }
+    }
+
+    @Test fun maximumSizeRoundTrips() {
+        val text = "ab".repeat(CipherShieldEngine.MAX_PLAINTEXT_BYTES / 2)
+        val key = "Maximum-Size-Fixture!42".toCharArray()
+        val payload = CipherShieldEngine.shield(text, key)
+        assertEquals("CSv3", CipherShieldEngine.detectVersion(payload))
+        assertEquals(text, CipherShieldEngine.unshield(payload, key))
+    }
 
     @Test
     fun testShieldAndUnshieldRoundTrip_CSv3() {
@@ -81,9 +125,9 @@ class ExampleUnitTest {
     @Test
     fun testTamperingFailsAuthentication() {
         val password = "Long-Random-Test-Key-2026!".toCharArray()
-        val decoded = Base64.decode(CipherShieldEngine.shield("critical config", password), Base64.DEFAULT)
+        val decoded = Base64.getDecoder().decode(CipherShieldEngine.shield("critical config", password))
         decoded[45] = (decoded[45].toInt() xor 1).toByte()
-        val tampered = Base64.encodeToString(decoded, Base64.NO_WRAP)
+        val tampered = Base64.getEncoder().encodeToString(decoded)
 
         assertThrows(SecurityException::class.java) {
             CipherShieldEngine.unshield(tampered, password)
@@ -93,12 +137,12 @@ class ExampleUnitTest {
     @Test
     fun testAttackerControlledWorkFactorIsRejectedBeforeKdf() {
         val password = "Long-Random-Test-Key-2026!".toCharArray()
-        val decoded = Base64.decode(CipherShieldEngine.shield("text", password), Base64.DEFAULT)
+        val decoded = Base64.getDecoder().decode(CipherShieldEngine.shield("text", password))
         decoded[6] = 0x7F
         decoded[7] = 0xFF.toByte()
         decoded[8] = 0xFF.toByte()
         decoded[9] = 0xFF.toByte()
-        val malicious = Base64.encodeToString(decoded, Base64.NO_WRAP)
+        val malicious = Base64.getEncoder().encodeToString(decoded)
 
         assertNull(CipherShieldEngine.detectVersion(malicious))
         assertThrows(IllegalArgumentException::class.java) {
@@ -109,9 +153,9 @@ class ExampleUnitTest {
     @Test
     fun testUnsupportedMetadataAndOversizeInputAreRejected() {
         val password = "Long-Random-Test-Key-2026!".toCharArray()
-        val decoded = Base64.decode(CipherShieldEngine.shield("text", password), Base64.DEFAULT)
+        val decoded = Base64.getDecoder().decode(CipherShieldEngine.shield("text", password))
         decoded[5] = 0x7F
-        val unsupported = Base64.encodeToString(decoded, Base64.NO_WRAP)
+        val unsupported = Base64.getEncoder().encodeToString(decoded)
         assertNull(CipherShieldEngine.detectVersion(unsupported))
         assertThrows(IllegalArgumentException::class.java) {
             CipherShieldEngine.unshield(unsupported, password)

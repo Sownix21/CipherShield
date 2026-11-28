@@ -94,8 +94,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.security.MessageDigest
-import java.security.SecureRandom
+import java.util.UUID
+import android.os.SystemClock
+import androidx.activity.compose.BackHandler
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 import java.util.Arrays
@@ -123,6 +124,8 @@ class MainActivity : ComponentActivity() {
         }
     }
 }
+
+private const val CLIP_COPY_ID = "com.sonix21.ciphershield.COPY_ID"
 
 enum class ShieldTab {
     SHIELD, UNSHIELD, ABOUT
@@ -157,11 +160,61 @@ fun CipherShieldApp(modifier: Modifier = Modifier) {
     
     // Volatile Memory Countdown State (for Decrypted result)
     var countdownSeconds by remember { mutableIntStateOf(0) }
-    var countdownTimerActive by remember { mutableStateOf(false) }
+    var resultExpiresAt by remember { mutableLongStateOf(0L) }
+    var confirmPlaintextExport by remember { mutableStateOf(false) }
     
     // Camera Scan Overlay state
     var showCameraScanner by remember { mutableStateOf(false) }
     var scannerForTab by remember { mutableStateOf(ShieldTab.UNSHIELD) } // which tab is scanning
+
+    fun clearShield() {
+        isShieldPasswordVisible = false
+        shieldRawInput = ""
+        shieldPassword = ""
+        shieldedOutput = ""
+        generatedPasswordUsed = ""
+        showShieldQrCode = false
+    }
+
+    fun clearDecryptedResult() {
+        unshieldedResult = ""
+        unshieldError = null
+        resultExpiresAt = 0L
+        countdownSeconds = 0
+        confirmPlaintextExport = false
+    }
+
+    fun clearUnshield() {
+        isUnshieldPasswordVisible = false
+        unshieldPayloadInput = ""
+        unshieldPassword = ""
+        clearDecryptedResult()
+    }
+
+    fun selectTab(tab: ShieldTab) {
+        if (currentTab == tab) return
+        operationGate.invalidate()
+        when (currentTab) {
+            ShieldTab.SHIELD -> clearShield()
+            ShieldTab.UNSHIELD -> clearUnshield()
+            ShieldTab.ABOUT -> Unit
+        }
+        currentTab = tab
+    }
+
+    fun loadInput(text: String, tab: ShieldTab) {
+        operationGate.invalidate()
+        selectTab(tab)
+        if (tab == ShieldTab.SHIELD) {
+            shieldedOutput = ""
+            if (shieldPassword.isEmpty()) generatedPasswordUsed = ""
+            showShieldQrCode = false
+            shieldRawInput = text
+        } else {
+            clearDecryptedResult()
+            unshieldPayloadInput = text
+        }
+    }
 
     // Remove all app-held secrets as soon as the UI leaves the foreground.
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -169,19 +222,8 @@ fun CipherShieldApp(modifier: Modifier = Modifier) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) {
                 operationGate.invalidate()
-                isShieldPasswordVisible = false
-                isUnshieldPasswordVisible = false
-                shieldRawInput = ""
-                shieldPassword = ""
-                shieldedOutput = ""
-                generatedPasswordUsed = ""
-                unshieldPayloadInput = ""
-                unshieldPassword = ""
-                unshieldedResult = ""
-                unshieldError = null
-                countdownSeconds = 0
-                countdownTimerActive = false
-                showShieldQrCode = false
+                clearShield()
+                clearUnshield()
                 showCameraScanner = false
             }
         }
@@ -202,16 +244,13 @@ fun CipherShieldApp(modifier: Modifier = Modifier) {
                 if (qrText != null) {
                     val version = CipherShieldEngine.detectVersion(qrText)
                     if (version != null) {
-                        unshieldPayloadInput = qrText
-                        currentTab = ShieldTab.UNSHIELD
+                        loadInput(qrText, ShieldTab.UNSHIELD)
                         Toast.makeText(context, "CipherShield $version payload loaded from gallery", Toast.LENGTH_SHORT).show()
                     } else if (targetTab == ShieldTab.SHIELD) {
-                        shieldRawInput = qrText
-                        currentTab = ShieldTab.SHIELD
+                        loadInput(qrText, ShieldTab.SHIELD)
                         Toast.makeText(context, "QR text loaded into Shield input", Toast.LENGTH_SHORT).show()
                     } else {
-                        unshieldPayloadInput = qrText
-                        currentTab = ShieldTab.UNSHIELD
+                        loadInput(qrText, ShieldTab.UNSHIELD)
                         Toast.makeText(context, "Text loaded from QR", Toast.LENGTH_SHORT).show()
                     }
                 } else {
@@ -224,10 +263,12 @@ fun CipherShieldApp(modifier: Modifier = Modifier) {
     // Mark sensitive clipboard data and remove it after a short exposure window.
     fun copySecurely(label: String, text: String, isSensitive: Boolean) {
         val clipData = ClipData.newPlainText(label, text)
-        if (isSensitive) {
+        val copyId = if (isSensitive) UUID.randomUUID().toString() else null
+        if (copyId != null) {
             clipData.description.extras = PersistableBundle().apply {
                 // Documented literal keeps this rendering hint safe on API 24-32 too.
                 putBoolean("android.content.extra.IS_SENSITIVE", true)
+                putString(CLIP_COPY_ID, copyId)
             }
         }
         try {
@@ -237,90 +278,50 @@ fun CipherShieldApp(modifier: Modifier = Modifier) {
             return
         }
         Toast.makeText(context, "$label copied to clipboard", Toast.LENGTH_SHORT).show()
-        if (isSensitive) {
-            val expectedHash = sha256Utf8(text)
+        if (copyId != null) {
             Handler(Looper.getMainLooper()).postDelayed({
                 try {
-                    val currentText = clipboardManager.primaryClip
-                        ?.takeIf { it.itemCount > 0 }
-                        ?.getItemAt(0)
-                        ?.text
-                        ?.toString()
-                    if (currentText != null) {
-                        val currentHash = sha256Utf8(currentText)
-                        try {
-                            if (MessageDigest.isEqual(expectedHash, currentHash)) {
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                                    clipboardManager.clearPrimaryClip()
-                                } else {
-                                    clipboardManager.setPrimaryClip(ClipData.newPlainText("Cleared", ""))
-                                }
-                            }
-                        } finally {
-                            Arrays.fill(currentHash, 0.toByte())
+                    val currentId = clipboardManager.primaryClipDescription?.extras?.getString(CLIP_COPY_ID)
+                    if (currentId == copyId) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            clipboardManager.clearPrimaryClip()
+                        } else {
+                            clipboardManager.setPrimaryClip(ClipData.newPlainText("Cleared", ""))
                         }
                     }
                 } catch (_: RuntimeException) {
-                    // Android can deny clipboard access while this app is in the background.
-                } finally {
-                    Arrays.fill(expectedHash, 0.toByte())
+                    // Clipboard access may be denied while the app is in the background.
                 }
             }, 60_000)
         }
     }
 
     // Auto-countdown ticker for volatile unshielded results
-    LaunchedEffect(countdownTimerActive, countdownSeconds) {
-        if (countdownTimerActive && countdownSeconds > 0) {
-            kotlinx.coroutines.delay(1000)
-            countdownSeconds--
-            if (countdownSeconds == 0) {
-                unshieldedResult = ""
-                countdownTimerActive = false
+    LaunchedEffect(resultExpiresAt) {
+        val deadline = resultExpiresAt
+        while (deadline != 0L && deadline == resultExpiresAt) {
+            val remaining = deadline - SystemClock.elapsedRealtime()
+            if (remaining <= 0) {
+                clearDecryptedResult()
                 Toast.makeText(context, "Decrypted data cleared from app state", Toast.LENGTH_SHORT).show()
+                break
             }
+            countdownSeconds = ((remaining + 999) / 1000).toInt()
+            kotlinx.coroutines.delay((remaining - 1) % 1000 + 1)
         }
     }
 
     // Auto-mode detection helper on typing or pasting
     fun handleRawInputDetection(text: String, isPayloadInput: Boolean) {
-        operationGate.invalidate()
-        if (isPayloadInput) {
-            unshieldedResult = ""
-            unshieldError = null
-            countdownTimerActive = false
-            countdownSeconds = 0
-        } else {
-            shieldedOutput = ""
-        }
-        val maxChars = if (isPayloadInput) {
-            CipherShieldEngine.MAX_ENCODED_PAYLOAD_CHARS
-        } else {
-            CipherShieldEngine.MAX_PLAINTEXT_BYTES
-        }
-        if (text.length > maxChars) {
+        val detected = if (isPayloadInput) null else CipherShieldEngine.detectVersion(text)
+        if ((!isPayloadInput && detected == null && text.length > CipherShieldEngine.MAX_PLAINTEXT_BYTES) ||
+            text.length > CipherShieldEngine.MAX_ENCODED_PAYLOAD_CHARS) {
             Toast.makeText(context, "Input exceeds the 5 MiB safety limit", Toast.LENGTH_LONG).show()
             return
         }
-        val firstContent = text.indexOfFirst { it != ' ' && it != '\t' && it != '\r' && it != '\n' }
-        val looksLikeEnvelope = firstContent >= 0 && text.regionMatches(firstContent, "Q1N2", 0, 4)
-        val detected = if (looksLikeEnvelope) CipherShieldEngine.detectVersion(text) else null
-        if (detected != null) {
-            if (isPayloadInput) {
-                unshieldPayloadInput = text
-            } else {
-                // User pasted encrypted payload into Shield screen - Auto-detect and route
-                unshieldPayloadInput = text
-                shieldRawInput = "" // Clear the shield raw input to avoid confusion
-                currentTab = ShieldTab.UNSHIELD
-                Toast.makeText(context, "$detected payload detected. Routed to Unshield mode.", Toast.LENGTH_LONG).show()
-            }
-        } else {
-            if (isPayloadInput) {
-                unshieldPayloadInput = text
-            } else {
-                shieldRawInput = text
-            }
+        loadInput(text, if (isPayloadInput || detected != null) ShieldTab.UNSHIELD else ShieldTab.SHIELD)
+        if (!isPayloadInput && detected != null) {
+            Toast.makeText(context, "$detected payload detected. Routed to Unshield mode.", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -333,31 +334,35 @@ fun CipherShieldApp(modifier: Modifier = Modifier) {
                 val token = operationGate.begin()
                 val imported = runCatching {
                     withContext(Dispatchers.IO) {
-                        val text = readBoundedUtf8Text(context, uri, CipherShieldEngine.MAX_ENCODED_PAYLOAD_CHARS)
+                        val (text, byteCount) = readBoundedUtf8Text(context, uri, CipherShieldEngine.MAX_ENCODED_PAYLOAD_CHARS)
                         val payload = CipherShieldEngine.detectVersion(text) != null
-                        require(payload || utf8Size(text) <= CipherShieldEngine.MAX_PLAINTEXT_BYTES) { "Plaintext file exceeds 5 MiB" }
+                        require(payload || byteCount <= CipherShieldEngine.MAX_PLAINTEXT_BYTES) { "Plaintext file exceeds 5 MiB" }
                         text to payload
                     }
                 }
                 if (!operationGate.isCurrent(token) || !lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return@launch
                 imported.onSuccess { (text, payload) ->
-                    if (payload) {
-                        unshieldPayloadInput = text
-                    } else {
-                        shieldRawInput = text
-                    }
-                    currentTab = if (payload) ShieldTab.UNSHIELD else ShieldTab.SHIELD
+                    loadInput(text, if (payload) ShieldTab.UNSHIELD else ShieldTab.SHIELD)
                     Toast.makeText(context, "Text file loaded", Toast.LENGTH_SHORT).show()
                 }.onFailure {
-                    Toast.makeText(context, "File must be valid UTF-8 text no larger than 5 MiB", Toast.LENGTH_LONG).show()
+                    Toast.makeText(context, "Could not read this file. Use UTF-8 text up to 5 MiB or a supported encrypted payload.", Toast.LENGTH_LONG).show()
                 }
             }
         }
     }
 
+    fun openPicker(launch: () -> Unit) {
+        try {
+            launch()
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(context, "No compatible picker is available on this device", Toast.LENGTH_LONG).show()
+        } catch (_: SecurityException) {
+            Toast.makeText(context, "Android denied access to the picker", Toast.LENGTH_LONG).show()
+        }
+    }
+
     // Explicit export holds only the selected output while Android's file picker is open.
     var pendingExport by remember { mutableStateOf<String?>(null) }
-    var confirmPlaintextExport by remember { mutableStateOf(false) }
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
         val output = pendingExport
         pendingExport = null
@@ -449,28 +454,7 @@ fun CipherShieldApp(modifier: Modifier = Modifier) {
             // --- 2. PREMIUM TAB BAR SELECTOR ---
             TabBar(
                 currentTab = currentTab,
-                onTabSelected = { tab ->
-                    val previousTab = currentTab
-                    if (tab != previousTab) operationGate.invalidate()
-                    isShieldPasswordVisible = false
-                    isUnshieldPasswordVisible = false
-                    currentTab = tab
-                    if (tab != previousTab && previousTab == ShieldTab.SHIELD) {
-                        shieldRawInput = ""
-                        shieldPassword = ""
-                        shieldedOutput = ""
-                        generatedPasswordUsed = ""
-                        showShieldQrCode = false
-                    }
-                    if (tab != previousTab && previousTab == ShieldTab.UNSHIELD) {
-                        unshieldPayloadInput = ""
-                        unshieldPassword = ""
-                        unshieldedResult = ""
-                        unshieldError = null
-                        countdownTimerActive = false
-                        countdownSeconds = 0
-                    }
-                }
+                onTabSelected = { selectTab(it) }
             )
 
             // --- 3. SCROLLABLE TAB BODY ---
@@ -505,6 +489,7 @@ fun CipherShieldApp(modifier: Modifier = Modifier) {
                                 operationGate.invalidate()
                                 shieldedOutput = ""
                                 val generated = generateHighEntropyKey()
+                                isShieldPasswordVisible = false
                                 shieldPassword = generated
                                 generatedPasswordUsed = generated
                                 Toast.makeText(context, "High-entropy key generated!", Toast.LENGTH_SHORT).show()
@@ -536,6 +521,7 @@ fun CipherShieldApp(modifier: Modifier = Modifier) {
                                             }
                                             if (operationGate.isCurrent(token) && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                                                 shieldedOutput = output
+                                                isShieldPasswordVisible = false
                                                 generatedPasswordUsed = generatedSnapshot
                                                 shieldRawInput = ""
                                                 shieldPassword = ""
@@ -554,10 +540,7 @@ fun CipherShieldApp(modifier: Modifier = Modifier) {
                             onCopyGeneratedPassword = { copySecurely("Generated Password Key", generatedPasswordUsed, true) },
                             onWipeVolatile = {
                                 operationGate.invalidate()
-                                shieldedOutput = ""
-                                generatedPasswordUsed = ""
-                                shieldPassword = ""
-                                shieldRawInput = ""
+                                clearShield()
                                 Toast.makeText(context, "Sensitive app state cleared", Toast.LENGTH_SHORT).show()
                             },
                             onShowQr = { showShieldQrCode = true },
@@ -568,9 +551,9 @@ fun CipherShieldApp(modifier: Modifier = Modifier) {
                             },
                             onImportGallery = {
                                 scannerForTab = ShieldTab.SHIELD
-                                galleryLauncher.launch("image/*")
+                                openPicker { galleryLauncher.launch("image/*") }
                             },
-                            onImportTextFile = { textFileLauncher.launch(arrayOf("*/*")) },
+                            onImportTextFile = { openPicker { textFileLauncher.launch(arrayOf("*/*")) } },
                             onSaveOutput = {
                                 launchExport(shieldedOutput, "ciphershield-encrypted.txt")
                             },
@@ -584,6 +567,7 @@ fun CipherShieldApp(modifier: Modifier = Modifier) {
                             onPasswordChange = {
                                 if (it.length <= CipherShieldEngine.MAX_PASSWORD_CHARS) {
                                     operationGate.invalidate()
+                                    clearDecryptedResult()
                                     unshieldPassword = it
                                 }
                             },
@@ -620,16 +604,15 @@ fun CipherShieldApp(modifier: Modifier = Modifier) {
                                                 unshieldedResult = decrypted
                                                 unshieldPayloadInput = ""
                                                 unshieldPassword = ""
+                                                isUnshieldPasswordVisible = false
                                                 countdownSeconds = 30
-                                                countdownTimerActive = true
+                                                resultExpiresAt = SystemClock.elapsedRealtime() + 30_000L
                                                 Toast.makeText(context, "Payload successfully unshielded", Toast.LENGTH_SHORT).show()
                                             }
                                         } catch (e: Exception) {
                                             if (e is CancellationException) throw e
                                             if (!operationGate.isCurrent(token)) return@launch
-                                            unshieldedResult = ""
-                                            countdownTimerActive = false
-                                            countdownSeconds = 0
+                                            clearDecryptedResult()
                                             unshieldError = "Unshield failed. Wrong password, modified bytes, or bad format."
                                         } finally {
                                             isUnshielding = false
@@ -640,16 +623,14 @@ fun CipherShieldApp(modifier: Modifier = Modifier) {
                             onCopyResult = { copySecurely("Decrypted Text", unshieldedResult, true) },
                             onShredResult = {
                                 operationGate.invalidate()
-                                unshieldedResult = ""
-                                countdownTimerActive = false
-                                countdownSeconds = 0
+                                clearDecryptedResult()
                                 Toast.makeText(context, "Decrypted data cleared from app state", Toast.LENGTH_SHORT).show()
                             },
                             onImportGallery = {
                                 scannerForTab = ShieldTab.UNSHIELD
-                                galleryLauncher.launch("image/*")
+                                openPicker { galleryLauncher.launch("image/*") }
                             },
-                            onImportTextFile = { textFileLauncher.launch(arrayOf("*/*")) },
+                            onImportTextFile = { openPicker { textFileLauncher.launch(arrayOf("*/*")) } },
                             onSaveResult = { confirmPlaintextExport = true },
                             onScanCamera = {
                                 operationGate.invalidate()
@@ -669,25 +650,16 @@ fun CipherShieldApp(modifier: Modifier = Modifier) {
         if (showCameraScanner) {
             CameraScanOverlay(
                 onQrCodeScanned = { scannedText ->
-                    operationGate.invalidate()
-                    shieldedOutput = ""
-                    unshieldedResult = ""
-                    unshieldError = null
-                    countdownTimerActive = false
-                    countdownSeconds = 0
                     showCameraScanner = false
                     val version = CipherShieldEngine.detectVersion(scannedText)
                     if (version != null) {
-                        unshieldPayloadInput = scannedText
-                        currentTab = ShieldTab.UNSHIELD
+                        loadInput(scannedText, ShieldTab.UNSHIELD)
                         Toast.makeText(context, "CipherShield $version QR Code scanned successfully", Toast.LENGTH_LONG).show()
                     } else if (scannerForTab == ShieldTab.SHIELD) {
-                        shieldRawInput = scannedText
-                        currentTab = ShieldTab.SHIELD
+                        loadInput(scannedText, ShieldTab.SHIELD)
                         Toast.makeText(context, "Scanned into Shield input field", Toast.LENGTH_SHORT).show()
                     } else {
-                        unshieldPayloadInput = scannedText
-                        currentTab = ShieldTab.UNSHIELD
+                        loadInput(scannedText, ShieldTab.UNSHIELD)
                         Toast.makeText(context, "QR text scanned", Toast.LENGTH_SHORT).show()
                     }
                 },
@@ -924,12 +896,18 @@ fun ShieldTabContent(
                 // Small Paste from Clipboard button above text box
                 TextButton(
                     onClick = {
-                        val clip = clipboardManager.primaryClip
+                        val clip = try {
+                            clipboardManager.primaryClip
+                        } catch (_: RuntimeException) {
+                            Toast.makeText(context, "Clipboard unavailable", Toast.LENGTH_SHORT).show()
+                            return@TextButton
+                        }
                         if (clip != null && clip.itemCount > 0) {
                             val pastedText = clip.getItemAt(0).text?.toString().orEmpty()
                             if (pastedText.isNotEmpty()) {
                                 onRawInputChange(pastedText)
-                                Toast.makeText(context, "Pasted from clipboard", Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(context, "Clipboard contains no text", Toast.LENGTH_SHORT).show()
                             }
                         } else {
                             Toast.makeText(context, "Clipboard is empty", Toast.LENGTH_SHORT).show()
@@ -1155,7 +1133,7 @@ fun ShieldTabContent(
                         .padding(10.dp)
                 ) {
                     Text(
-                        text = shieldedOutput.take(8_000),
+                        text = remember(shieldedOutput) { shieldedOutput.take(8_000) },
                         color = WhiteText,
                         fontFamily = FontFamily.Monospace,
                         fontSize = 11.sp,
@@ -1212,6 +1190,7 @@ fun ShieldTabContent(
                 }
 
                 if (generatedPasswordUsed.isNotEmpty()) {
+                    var revealKey by remember(generatedPasswordUsed, shieldedOutput) { mutableStateOf(false) }
                     Spacer(modifier = Modifier.height(12.dp))
                     HorizontalDivider(color = Color.White.copy(alpha = 0.15f), thickness = 1.dp)
                     Spacer(modifier = Modifier.height(8.dp))
@@ -1223,16 +1202,21 @@ fun ShieldTabContent(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = generatedPasswordUsed,
+                            text = if (revealKey) generatedPasswordUsed else "•••• •••• ••••",
+                            modifier = Modifier.weight(1f),
                             color = WhiteText,
                             fontFamily = FontFamily.Monospace,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
                         )
-                        IconButton(
-                            onClick = onCopyGeneratedPassword,
-                            modifier = Modifier.size(36.dp)
-                        ) {
+                        IconButton(onClick = { revealKey = !revealKey }) {
+                            Icon(
+                                if (revealKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                contentDescription = if (revealKey) "Hide generated password" else "Show generated password",
+                                tint = ScannerPurple
+                            )
+                        }
+                        IconButton(onClick = onCopyGeneratedPassword) {
                             Icon(Icons.Filled.ContentCopy, contentDescription = "Copy key", tint = ScannerPurple, modifier = Modifier.size(18.dp))
                         }
                     }
@@ -1594,7 +1578,7 @@ fun UnshieldTabContent(
                         .padding(12.dp)
                 ) {
                     Text(
-                        text = unshieldedResult.take(8_000),
+                        text = remember(unshieldedResult) { unshieldedResult.take(8_000) },
                         color = WhiteText,
                         fontFamily = FontFamily.Monospace,
                         fontSize = 12.sp,
@@ -1664,7 +1648,7 @@ fun AboutTabContent() {
                     color = WhiteText
                 )
                 Text(
-                    text = "v${BuildConfig.VERSION_NAME} Offline",
+                    text = "v${BuildConfig.VERSION_NAME}",
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
                     color = TechCyan,
@@ -1690,7 +1674,7 @@ fun AboutTabContent() {
             SpecRow(title = "Data Integrity Layer", desc = "Encrypt-then-HMAC (HMAC-SHA512 split-key)")
             SpecRow(title = "Network Communication", desc = "No INTERNET permission or cloud SDK")
             SpecRow(title = "Sensitive State", desc = "Best-effort buffer zeroing + background clear")
-            SpecRow(title = "Payload Formats Supported", desc = "CSv2 / CSv3 Auto-Mode detection")
+            SpecRow(title = "Payload formats", desc = "Encrypt with CSv3 · Decrypt CSv2 and CSv3")
         }
 
         // Security Disclaimers
@@ -1777,25 +1761,23 @@ fun SpecRow(title: String, desc: String) {
 
 @Composable
 fun QrCodeDisplay(text: String, sizeDp: Dp = 200.dp) {
-    val generatedMatrix by produceState<BitMatrix?>(initialValue = null, key1 = text) {
-        value = withContext(Dispatchers.Default) { try {
-            require(text.length <= 2_953) { "Too large for QR" }
-            val writer = MultiFormatWriter()
-            val hints = mapOf(
-                EncodeHintType.CHARACTER_SET to "UTF-8",
-                EncodeHintType.MARGIN to 4
-            )
-            writer.encode(text, BarcodeFormat.QR_CODE, 256, 256, hints)
-        } catch (e: Exception) {
-            null
-        } }
+    var matrixResult by remember(text) { mutableStateOf<kotlin.Result<BitMatrix>?>(null) }
+    LaunchedEffect(text) {
+        matrixResult = withContext(Dispatchers.Default) {
+            try {
+                require(text.length <= 2_953)
+                val hints = mapOf(EncodeHintType.CHARACTER_SET to "UTF-8", EncodeHintType.MARGIN to 4)
+                kotlin.Result.success(MultiFormatWriter().encode(text, BarcodeFormat.QR_CODE, 0, 0, hints))
+            } catch (e: WriterException) {
+                kotlin.Result.failure(e)
+            } catch (e: IllegalArgumentException) {
+                kotlin.Result.failure(e)
+            }
+        }
     }
 
-    val matrix = generatedMatrix
+    val matrix = matrixResult?.getOrNull()
     if (matrix != null) {
-        val width = matrix.width
-        val height = matrix.height
-        
         Canvas(
             modifier = Modifier
                 .size(sizeDp)
@@ -1803,18 +1785,20 @@ fun QrCodeDisplay(text: String, sizeDp: Dp = 200.dp) {
                 .background(Color.White)
                 .padding(12.dp)
         ) {
-            val cellWidth = size.width / width
-            val cellHeight = size.height / height
-
-            for (x in 0 until width) {
-                for (y in 0 until height) {
-                    if (matrix.get(x, y)) {
-                        drawRect(
-                            color = Color.Black,
-                            topLeft = Offset(x * cellWidth, y * cellHeight),
-                            size = Size(cellWidth + 0.5f, cellHeight + 0.5f) // Avoid pixel alignment gaps
-                        )
+            val available = size.minDimension / matrix.width
+            val cell = if (available >= 1f) available.toInt().toFloat() else available
+            val left = ((size.width - cell * matrix.width) / 2).toInt()
+            val top = ((size.height - cell * matrix.height) / 2).toInt()
+            for (y in 0 until matrix.height) {
+                var x = 0
+                while (x < matrix.width) {
+                    if (!matrix[x, y]) {
+                        x++
+                        continue
                     }
+                    val start = x
+                    while (x < matrix.width && matrix[x, y]) x++
+                    drawRect(Color.Black, Offset(left + start * cell, top + y * cell), Size((x - start) * cell, cell))
                 }
             }
         }
@@ -1826,7 +1810,11 @@ fun QrCodeDisplay(text: String, sizeDp: Dp = 200.dp) {
                 .background(CosmicSurface),
             contentAlignment = Alignment.Center
         ) {
-            Text("Too much text for a QR code. Save an encrypted file instead.", color = SoftText, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(16.dp))
+            if (matrixResult == null) {
+                CircularProgressIndicator(color = TechCyan)
+            } else {
+                Text("Too much text for a QR code. Save an encrypted file instead.", color = SoftText, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(16.dp))
+            }
         }
     }
 }
@@ -1880,6 +1868,7 @@ fun CameraScanOverlay(
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
+    BackHandler(onBack = onClose)
     var cameraGranted by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
@@ -1902,7 +1891,10 @@ fun CameraScanOverlay(
             .background(Color.Black)
     ) {
         if (cameraGranted) {
-            CameraScanScreen(onQrCodeScanned = onQrCodeScanned)
+            CameraScanScreen(onQrCodeScanned = onQrCodeScanned, onUnavailable = {
+                Toast.makeText(context, "Camera unavailable. Import a QR image from the gallery.", Toast.LENGTH_LONG).show()
+                onClose()
+            })
         } else {
             Column(
                 modifier = Modifier
@@ -1957,6 +1949,7 @@ fun CameraScanOverlay(
 @Composable
 fun CameraScanScreen(
     onQrCodeScanned: (String) -> Unit,
+    onUnavailable: () -> Unit,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -1984,6 +1977,7 @@ fun CameraScanScreen(
                     val cameraProvider = try {
                         cameraProviderFuture.get()
                     } catch (e: Exception) {
+                        onUnavailable()
                         if (BuildConfig.DEBUG) Log.e("CipherShieldCamera", "Camera provider failure", e)
                         return@addListener
                     }
@@ -1999,7 +1993,8 @@ fun CameraScanScreen(
                                 if (!isDisposed.get() && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                                     cameraProvider.unbindAll()
                                     onQrCodeScanned(text)
-                                }
+                                    true
+                                } else false
                             })
                         }
 
@@ -2012,6 +2007,7 @@ fun CameraScanScreen(
                             imageAnalysis
                         )
                     } catch (e: Exception) {
+                        onUnavailable()
                         if (BuildConfig.DEBUG) Log.e("CipherShieldCamera", "Camera binding failure", e)
                     }
                 }, mainExecutor)
@@ -2130,7 +2126,7 @@ fun decodeLuminanceSource(source: LuminanceSource, reader: MultiFormatReader): R
 }
 
 // Custom ZXing Image Frame Analyzer
-class QrCodeAnalyzer(private val onQrCodeScanned: (String) -> Unit) : ImageAnalysis.Analyzer {
+class QrCodeAnalyzer(private val onQrCodeScanned: (String) -> Boolean) : ImageAnalysis.Analyzer {
     private val delivered = AtomicBoolean(false)
     private val reader = MultiFormatReader().apply {
         val hints = mapOf(
@@ -2143,6 +2139,7 @@ class QrCodeAnalyzer(private val onQrCodeScanned: (String) -> Unit) : ImageAnaly
 
     override fun analyze(image: ImageProxy) {
         try {
+            if (delivered.get()) return
             val width = image.width
             val height = image.height
             require(width in 1..8_192 && height in 1..8_192) { "Unsupported camera frame size" }
@@ -2178,7 +2175,7 @@ class QrCodeAnalyzer(private val onQrCodeScanned: (String) -> Unit) : ImageAnaly
 
             if (result != null && delivered.compareAndSet(false, true)) {
                 Handler(Looper.getMainLooper()).post {
-                    onQrCodeScanned(result.text)
+                    if (!onQrCodeScanned(result.text)) delivered.set(false)
                 }
             }
         } catch (_: Exception) {
@@ -2245,12 +2242,24 @@ fun decodeUriToQr(context: Context, uri: Uri): String? {
     }
 }
 
-internal fun readBoundedUtf8Text(context: Context, uri: Uri, maximumBytes: Int = CipherShieldEngine.MAX_PLAINTEXT_BYTES): String {
-    val bytes = ByteArray(maximumBytes + 1)
+internal fun readBoundedUtf8Text(context: Context, uri: Uri, maximumBytes: Int = CipherShieldEngine.MAX_PLAINTEXT_BYTES): Pair<String, Int> {
+    require(maximumBytes >= 0)
+    var bytes = ByteArray(minOf(8192, maximumBytes.coerceAtLeast(1)))
     return try {
-        val size = context.contentResolver.openInputStream(uri)?.buffered()?.use { input ->
+        val size = context.contentResolver.openInputStream(uri)?.use { input ->
             var total = 0
-            while (total < bytes.size) {
+            while (true) {
+                if (total == bytes.size) {
+                    val next = input.read()
+                    if (next < 0) break
+                    require(total < maximumBytes) { "File is too large" }
+                    val capacity = minOf(maximumBytes.toLong(), bytes.size * 2L).toInt()
+                    val grown = bytes.copyOf(capacity)
+                    bytes.fill(0)
+                    bytes = grown
+                    bytes[total++] = next.toByte()
+                    continue
+                }
                 val read = input.read(bytes, total, bytes.size - total)
                 if (read < 0) break
                 if (read == 0) {
@@ -2270,7 +2279,7 @@ internal fun readBoundedUtf8Text(context: Context, uri: Uri, maximumBytes: Int =
             .onUnmappableCharacter(CodingErrorAction.REPORT)
             .decode(ByteBuffer.wrap(bytes, 0, size))
         try {
-            characters.toString()
+            characters.toString() to size
         } finally {
             if (characters.hasArray()) Arrays.fill(characters.array(), '\u0000')
         }
@@ -2283,50 +2292,6 @@ private fun evaluatePasswordStrength(password: String): KeyStrengthEvaluator.Str
     val chars = password.toCharArray()
     return try {
         KeyStrengthEvaluator.evaluate(chars)
-    } finally {
-        Arrays.fill(chars, '\u0000')
-    }
-}
-
-private fun sha256Utf8(text: String): ByteArray {
-    val bytes = text.toByteArray(Charsets.UTF_8)
-    return try {
-        MessageDigest.getInstance("SHA-256").digest(bytes)
-    } finally {
-        Arrays.fill(bytes, 0.toByte())
-    }
-}
-
-private fun utf8Size(text: String): Int {
-    val bytes = text.toByteArray(Charsets.UTF_8)
-    return try { bytes.size } finally { Arrays.fill(bytes, 0.toByte()) }
-}
-
-// --- CRYPTOGRAPHIC RANDOM STRING GENERATOR ---
-
-fun generateHighEntropyKey(): String {
-    val upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-    val lower = "abcdefghijklmnopqrstuvwxyz"
-    val digits = "0123456789"
-    val special = "!@#$%^&*()-_=+[]{}|;:,.<>?"
-    val groups = arrayOf(upper, lower, digits, special)
-    val allChars = groups.joinToString("")
-    val secureRandom = SecureRandom()
-    val chars = CharArray(24)
-    return try {
-        do {
-            groups.forEachIndexed { index, group -> chars[index] = group[secureRandom.nextInt(group.length)] }
-            for (index in groups.size until chars.size) {
-                chars[index] = allChars[secureRandom.nextInt(allChars.length)]
-            }
-            for (index in chars.lastIndex downTo 1) {
-                val swapWith = secureRandom.nextInt(index + 1)
-                val value = chars[index]
-                chars[index] = chars[swapWith]
-                chars[swapWith] = value
-            }
-        } while (KeyStrengthEvaluator.evaluate(chars) != KeyStrengthEvaluator.StrengthTier.EXCELLENT)
-        String(chars)
     } finally {
         Arrays.fill(chars, '\u0000')
     }

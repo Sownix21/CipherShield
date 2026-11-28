@@ -1,5 +1,6 @@
 package com.example
 
+import java.security.SecureRandom
 import kotlin.math.ln
 
 /** A conservative local heuristic. It is guidance, not a password-cracking oracle. */
@@ -122,5 +123,33 @@ object KeyStrengthEvaluator {
             if (!this[stringStart + offset].equals(password[passwordStart + offset], ignoreCase = true)) return false
         }
         return true
+    }
+}
+
+fun generateHighEntropyKey(): String {
+    val upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    val lower = "abcdefghijklmnopqrstuvwxyz"
+    val digits = "0123456789"
+    val special = "!@#$%^&*()-_=+[]{}|;:,.<>?"
+    val groups = arrayOf(upper, lower, digits, special)
+    val allChars = groups.joinToString("")
+    val secureRandom = SecureRandom()
+    val chars = CharArray(24)
+    return try {
+        do {
+            groups.forEachIndexed { index, group -> chars[index] = group[secureRandom.nextInt(group.length)] }
+            for (index in groups.size until chars.size) {
+                chars[index] = allChars[secureRandom.nextInt(allChars.length)]
+            }
+            for (index in chars.lastIndex downTo 1) {
+                val swapWith = secureRandom.nextInt(index + 1)
+                val value = chars[index]
+                chars[index] = chars[swapWith]
+                chars[swapWith] = value
+            }
+        } while (KeyStrengthEvaluator.evaluate(chars) != KeyStrengthEvaluator.StrengthTier.EXCELLENT)
+        String(chars)
+    } finally {
+        chars.fill('\u0000')
     }
 }
