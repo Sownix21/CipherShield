@@ -22,6 +22,31 @@ import java.nio.charset.CharacterCodingException
 class SecurityRegressionTest {
     private val context: Context get() = ApplicationProvider.getApplicationContext()
 
+    @Test fun routingClearsSecretsAndRequiresNewRecipientVerification() {
+        val owner = androidx.lifecycle.LifecycleRegistry.createUnsafe(object : androidx.lifecycle.LifecycleOwner {
+            override val lifecycle: androidx.lifecycle.Lifecycle get() = error("No observer needed")
+        })
+        val session = Session(context, owner, kotlinx.coroutines.MainScope())
+        session.changePassword("temporary-secret", automatic = true)
+        session.visible = true
+        session.load(CipherShieldEngine.shield("hello", "fixture".toCharArray()))
+        assertEquals(ShieldTab.UNSHIELD, session.tab)
+        assertTrue(session.password.isEmpty() && session.generated.isEmpty())
+        assertFalse(session.visible)
+        val publicKey = CipherShieldEngine.publicKey(CipherShieldEngine.newSeed())
+        session.load(publicKey)
+        assertEquals(ShieldTab.SHIELD, session.tab)
+        assertEquals(Mode.RECIPIENT, session.mode)
+        session.verified = true
+        session.changeRecipient(publicKey.dropLast(1))
+        assertFalse(session.verified)
+        session.load("private text")
+        session.confirmSave = true
+        session.clear()
+        assertTrue(session.input.isEmpty())
+        assertFalse(session.confirmSave)
+    }
+
     @Test fun fileImportPreservesWhitespaceAndUnicodeAndRejectsMalformedBytes() {
         val file = File.createTempFile("ciphershield-import", ".txt", context.cacheDir)
         try {

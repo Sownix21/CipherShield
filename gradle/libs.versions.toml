@@ -1,4 +1,6 @@
 [versions]
+backdrop = "2.0.1"
+bcprov = "1.85.2"
 agp = "9.3.2"
 coreKtx = "1.18.0"
 collection = "1.5.0"
@@ -6,14 +8,16 @@ junit = "4.13.2"
 lifecycle = "2.10.0"
 activityCompose = "1.12.4"
 kotlin = "2.4.10"
-composeBom = "2026.06.01"
+composeBom = "2026.08.00"
 kotlinxCoroutines = "1.11.0"
 androidxTestCore = "1.7.0"
-camera = "1.6.1"
+camera = "1.6.2"
 zxingCore = "3.5.4"
 robolectric = "4.16.1"
 
 [libraries]
+bcprov = { module = "org.bouncycastle:bcprov-jdk18on", version.ref = "bcprov" }
+backdrop = { module = "io.github.kyant0:backdrop", version.ref = "backdrop" }
 androidx-collection = { module = "androidx.collection:collection", version.ref = "collection" }
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }

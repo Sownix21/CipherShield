@@ -4,43 +4,44 @@
 
 [فارسی](README.fa.md)
 
-CipherShield protects text with a password on Android 8.0 and newer. For example, you can encrypt a WireGuard configuration, send the encrypted text in a message, and give the recipient the password separately. They can open it with CipherShield or compatible software. Encryption and decryption happen on the device, without an account or internet connection.
+CipherShield 4.0 protects text on Android 8 and newer. Encrypt a message, a note or a VPN configuration on your device, then send the encrypted copy through an app you choose. CipherShield works offline without an account.
+
+**Before upgrading** • Version 4 cannot open CSv1, CSv2 or CSv3 messages. If you still need an older message, open it in a compatible version first. Re-encrypt the text in version 4 and verify that you can open it before discarding the old copy.
 
 ## What can I protect?
 
-CipherShield accepts up to **5 MiB of UTF-8 text**, regardless of the filename extension. That includes messages, SMS text you paste yourself, notes, credentials, JSON, CSV, and text-based VPN configurations such as WireGuard or OpenVPN. Persian, emoji, line breaks and spaces are preserved.
+Type or paste text, scan a QR code, choose a QR photo or import a UTF-8 file up to **5 MiB**. Filename extensions do not matter. Persian, emoji, spaces and line endings are preserved. Supported examples include SMS text you paste yourself, WireGuard and OpenVPN configurations, JSON and CSV. CipherShield has no access to your SMS inbox. It does not configure a VPN or encrypt binary documents.
 
-The app protects the text you provide. It doesn’t read your SMS inbox, connect to VPN servers, or encrypt arbitrary binary files such as PDFs or Office documents.
+## Choose a mode
 
-## Encrypt and share
+### Password · share one secret
 
-1. Open **Encrypt**. Type or paste text, import a text file, or scan a QR code with the camera or from an image.
-2. Enter a unique password of at least 16 characters that the app rates **Strong** or **Excellent**, or choose **Generate Key** for a random 24-character password.
-3. Select **Encrypt text**. Copy the encrypted result, show it as a QR code, or choose **Save encrypted file**. For long messages, a file is more reliable than a QR code or the clipboard.
+1. Open **Encrypt → Password**. Import any file before typing. Opening a picker can clear the editor.
+2. Enter a unique password of at least 16 characters rated Strong or Excellent, or tap **Generate Key** for a random 256-bit secret.
+3. Tap **Encrypt text**. If you generated a password, use the eye or copy button and keep it somewhere safe **before leaving the screen**.
+4. Copy the encrypted message, show its QR code or choose **Save encrypted file**. Give the password to the recipient through a separate trusted channel.
+5. The recipient opens **Decrypt → Password**, loads the message, enters the exact password and taps **Decrypt text**.
 
-Generated passwords are masked in the result. Use the eye button to read the password or the copy button to copy it. **Keep the password before opening the file picker.** Leaving the app clears the displayed key. Send the password through a separate trusted channel: anyone who gets both the password and the encrypted text can read the original. CipherShield cannot reset a lost password.
+Argon2id derives a key from the password and a fresh random salt. AES-256-GCM encrypts the text and detects changes. A weak password can still be guessed offline. There is no password reset.
 
-## Decrypt and read
+### Recipient · post-quantum key exchange
 
-Open **Decrypt**, paste, scan or import the encrypted result, enter the exact password, and select **Decrypt text**. If decryption fails, check that the password matches (including spaces and letter case) and that the entire encrypted message arrived unchanged.
+1. The recipient opens **Decrypt → Recipient → Create my key**. Use **Back up private key** and keep the encrypted backup and its password separately.
+2. The recipient shares only the **public key** by file, QR or copy. The sender loads it in **Encrypt → Recipient** and compares the entire fingerprint with the recipient in person or through another trusted channel.
+3. After checking the fingerprint, the sender confirms it, enters the message and taps **Encrypt text**. Send the encrypted result. Large messages work best as files.
+4. The recipient opens **Decrypt → Recipient** on the device holding the matching key, loads the message and taps **Decrypt text**.
 
-The decrypted result is displayed for **30 seconds**. Copy it if needed, or confirm **Save decrypted text…** to keep an unencrypted file. That file does **not** expire. Large results may have a shortened preview; copying or saving uses the full text.
+ML-KEM-1024 establishes a fresh shared key for AES-256-GCM. The public key lets anyone send you a message. Confirm the sender separately if their identity matters. Password mode uses symmetric cryptography. Only recipient mode uses ML-KEM.
 
-## How encryption works
+**Changing devices** • On a fresh installation, choose **Decrypt → Recipient → Restore from backup file** before creating another key. Select your encrypted backup and enter its password. Check the restored fingerprint. Each installation holds one key and refuses to overwrite it. Losing the device key and its backup makes existing recipient messages unrecoverable.
 
-For each new message, CipherShield generates a fresh random salt and IV. It uses **PBKDF2-HMAC-SHA512** with 600,000 iterations to derive keys from your password, encrypts with **AES-256-GCM**, and checks the integrity of the encrypted package with a separate **HMAC-SHA512** key. Encrypting the same text twice produces different outputs. A wrong password or a modified package won’t reveal the plaintext.
+## Privacy and handling
 
-The result uses **Base64** so it can travel as ordinary text; Base64 itself is not encryption. New messages use the **CSv3** format, and the app can still decrypt supported legacy **CSv2** messages. The integrity check does not prove who sent a message.
+- Decrypted text clears after **30 seconds**. Large inputs and results use shortened previews. Copy and save use the full text. A saved plaintext file never expires.
+- Changing tabs or backgrounding the app clears the editor. An explicit export retains the chosen output while you select a destination and the app writes it. The device key persists across sessions.
+- Sensitive copies are marked for Android and the app tries to clear that clipboard entry after **60 seconds**. Android restrictions, process termination and other clipboard apps can prevent complete removal.
+- CipherShield has no internet permission. An external file provider, keyboard or messaging app can use its own connection. Choose a trusted local folder for sensitive files. The original file stays where it was.
 
-## What stays private?
+See the [security model and message formats](SECURITY.md) for limits and compatibility.
 
-- CipherShield has no internet permission. A messaging app or cloud file provider you choose can still use its own connection. Select a local folder if a file must stay on your device.
-- Inputs and results clear when the app goes into the background. An explicit file export keeps the selected text in memory while you choose the destination and the file is written.
-- When you copy a password or decrypted text, CipherShield marks it as sensitive and tries to clear that specific clipboard entry after 60 seconds. Android restrictions or other apps can prevent complete removal.
-- Encryption protects the encrypted copy, not the original file, an exported plaintext copy, or text seen by an untrusted keyboard. A weak password can still be guessed offline.
-
-For more on these limits, see the [security model](SECURITY.md).
-
-Developed by **SONIX**.
-
-CipherShield is licensed under the [GNU General Public License, version 3 only](LICENSE) (`GPL-3.0-only`). Third-party components retain their respective licenses.
+Developed by **SONIX** · [GPL-3.0-only](LICENSE) · [Third-party notices](NOTICE.md)

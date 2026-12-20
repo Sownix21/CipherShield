@@ -21,15 +21,14 @@ require(!hasAnyReleaseSigning || hasReleaseSigning) {
 
 android {
   namespace = "com.example"
-  compileSdk { version = release(36) { minorApiLevel = 1 } }
+  compileSdk = 37
 
   defaultConfig {
     applicationId = "com.sonix21.ciphershield"
-    // Android's PBKDF2WithHmacSHA512 provider is available from API 26.
     minSdk = 26
     targetSdk = 36
-    versionCode = 3
-    versionName = "3.0.0 Offline"
+    versionCode = 4
+    versionName = "4.0"
   }
 
   signingConfigs {
@@ -70,6 +69,8 @@ configurations.named("implementation") {
 
 dependencies {
   implementation(libs.androidx.collection)
+  implementation(libs.bcprov)
+  implementation(libs.backdrop)
   implementation(platform(libs.androidx.compose.bom))
   implementation(libs.androidx.activity.compose)
   implementation(libs.androidx.camera.camera2)
